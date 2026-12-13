@@ -1460,3 +1460,148 @@ error rates, speeds or run times, so none gives a date.
 `hardware_status.py` (the dataset), `distance_to_threat.py` (the comparison
 and `hardware_status.csv`) and `test_hardware.py` (8 tests; the full suite is
 36 tests).
+
+## Stage 5g: A neural decoder against classical decoders (optional stage)
+
+### Predicted
+
+(Edit to match what I actually guessed.)
+
+- With independent errors, minimum-weight should already be optimal, so no
+  learned decoder could beat it.
+- With correlated errors, a decoder that models them should beat
+  minimum-weight, raising Lambda.
+- A network should need many samples to match a classical decoder.
+
+### Surprised me
+
+(Keep only the ones that are true for you.)
+
+- The network never beat a lookup table with a minimum-weight fallback, at any
+  sample size, in this setting.
+- With independent errors the network (trained on 200,000 samples) was 2.6x
+  worse than minimum-weight at distance 5 (1.55e-4 against 6.0e-5), because
+  failures come from rare syndromes it barely saw.
+- At about 1,000,000 samples the network (79% of the achievable gain) and the
+  table (82%) were nearly tied.
+- A 15% better Lambda changes the estimated RSA-2048 volume by a quarter to a
+  third (0.75x at Lambda 5, 0.66x at Lambda 3.5).
+
+### Explain to someone else
+
+**Setting.** Rotated surface code, distance 3 and 5, bit-flip errors, perfect
+syndrome measurement, one round ("code capacity"). Each qubit flips with
+probability p; optionally neighbouring pairs also flip together with
+probability q, which a decoder assuming independent errors cannot see.
+Decoding is predicting the logical class of the error from the syndrome. The
+exact joint distribution of (class, syndrome) is computed by dynamic
+programming, so every decoder's failure rate is an exact sum, and the network
+is trained on samples from it and evaluated exactly.
+
+**Decoders.** Minimum-weight (what matching computes for independent errors),
+maximum likelihood (best possible), a lookup table learned from samples with a
+minimum-weight fallback, and a two-hidden-layer MLP written in NumPy with
+hand-coded backpropagation and Adam.
+
+**Results.** At p = 0.006, q = 0.0036 and distance 5, minimum-weight fails
+5.29e-3, maximum likelihood 4.58e-3 (13.5% lower; Lambda 4.08 to 4.69), the
+table 4.84e-3 and the network 4.89e-3 (200,000 samples). With independent
+errors maximum likelihood equals minimum-weight. The network needs about
+100,000 samples to tie minimum-weight and about 1,000,000 to get within 3% of
+the table.
+
+**Into the estimator.** Effective error rate = 0.01 / Lambda. Volume at
+Lambda 3.5, 4, 5, 6, 8, 10: 48.6, 32.7, 18.6, 12.7, 7.8, 5.69 Mqd. Applying
+the maximum-likelihood/minimum-weight Lambda ratio (1.152): 18.58 to 13.96 Mqd
+(0.75x) from Lambda 5, and 48.57 to 32.15 Mqd (0.66x) from Lambda 3.5.
+
+### Limitations
+
+- Code-capacity noise is far easier than circuit-level noise, so the Lambda
+  values are not comparable with hardware and only the sensitivity of the
+  estimate to Lambda carries over, not the numbers.
+- Distance 5 has only 4,096 syndromes, so a table is feasible. The case for a
+  network is larger codes where tables are not (distance 7 has about 16.8
+  million syndromes); I did not test it.
+- My network is small and untuned, and no published neural decoder is
+  reproduced.
+
+### Code
+
+`qec_decoders.py`, `decoder_study.py`, `test_qec.py` (8 tests; the full suite
+is now 53).
+
+## Stage 5g (part 2): multi-round noise, larger codes, a deeper network
+
+### Predicted
+
+(Edit to match what I actually guessed.)
+
+- With noisy measurements and several rounds, matching should show a threshold
+  and error suppression with distance below it.
+- The network should keep up on a small code and fall behind on larger ones,
+  because the number of detection-event patterns grows exponentially.
+- Correlated errors might let the network beat matching.
+
+### Surprised me
+
+(Keep only the ones that are true for you.)
+
+- Matching's threshold is between 2% and 3% here: at p = 0.02 the failure is
+  about equal for d = 3, 5 and 7 (0.034, 0.033, 0.025), and from p = 0.03 up
+  larger codes do worse (0.073, 0.099, 0.105).
+- At p = 0.01 the network ties matching at d = 3 (0.0104 against 0.0100) and
+  loses at d = 5 (0.0074 against 0.0044). Training 1,500 steps gave 0.0203 and
+  5,000 steps gave 0.0074, so more training helps slowly.
+- Correlated pair errors (q = 0.003) did not rescue the network: tie at d = 3
+  (0.0548 against 0.0561), worse at d = 5 (0.0717 against 0.0573).
+- The estimator is extremely sensitive to Lambda: matching's Lambda of 3.80 gives
+  37.7 Mqd, the network's 2.34 gives 659 Mqd (17x more), and matching's own
+  95% range for Lambda spans roughly 13 to 660 Mqd.
+
+### Explain to someone else
+
+**Setting.** A memory experiment on the rotated surface code, distances 3, 5
+and 7, with as many rounds as the distance. Every round each data qubit flips
+with probability p, optionally neighbouring pairs also flip together with
+probability q, and each check outcome is measured wrongly with probability p;
+a last perfect round reads the qubits out. The decoder sees the detection
+events (changes of each check from one round to the next) and must say whether
+the logical qubit flipped.
+
+**Decoders.** Minimum-weight perfect matching on the space-time graph
+(networkx), and a network with three hidden layers of 256 units, written in
+NumPy with hand-coded backpropagation and Adam, trained online on a fresh
+stream of simulated shots. The tests include a check of the hand-written
+gradients against numerical derivatives, and that matching corrects every
+single fault and many pairs of faults at distance 5.
+
+**Results.** Failure of the whole experiment at p = 0.01 (10,000 shots,
+matching): 0.0100 (d = 3), 0.0044 (d = 5), 0.0015 (d = 7). Error suppression
+per +2 in distance, from per-round error rates: matching 3.80 (range 2.33 to
+6.21) and, from d = 5 to 7, 4.12 (range 1.86 to 9.12); network 2.34 (range 1.54
+to 3.57). With correlated errors: matching 1.62, network 1.25.
+
+**Into the estimator.** With effective error rate = 0.01 / Lambda: matching
+(Lambda 3.80) needs 132 M qubits and 37.7 Mqd; the network (Lambda 2.34) needs
+370 M qubits and 659 Mqd; both correlated-noise cases have no feasible design.
+
+### Limitations
+
+- Phenomenological noise has noisy measurements but no gate errors, leakage
+  or hook errors, so it is closer to hardware than the earlier code-capacity
+  setting but not circuit-level noise. Mapping Lambda to the estimator's
+  error rate with p_th = 1% is crude: this model's threshold is 2% to 3%.
+- 10,000 shots give wide ranges for Lambda, and the estimate depends steeply
+  on it. The numbers show sensitivity, not a measured decoder performance.
+- The network is a plain, untuned fully connected network trained on 5,000
+  steps; larger or structured networks (convolutional, recurrent), more
+  training, and distance 7 for the network were not tried. No published neural
+  decoder is reproduced.
+- Matching uses weights that assume independent faults, so correlated noise
+  is exactly what it is not designed for.
+
+### Code
+
+`qec_memory.py`, `memory_study.py`, `memory_link.py`, `test_memory.py`
+(12 tests; the suite now has 65).
